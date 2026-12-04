@@ -8,6 +8,7 @@ const CONFIG_NAMESPACE = 'errorSonar';
 interface LoadedConfig {
   enabled: boolean;
   cooldownMs: number;
+  debounceMs: number;
   notifyOnStart: boolean;
   showErrorMessages: boolean;
   codeErrorSoundPath?: string;
@@ -28,7 +29,7 @@ class SoundGate {
   private isPlaying = false;
   private lastPlayedAt = 0;
 
-  constructor(private readonly output: vscode.OutputChannel) {}
+  constructor(private readonly output: vscode.OutputChannel) { }
 
   public async play(filePath: string, cooldownMs: number): Promise<void> {
     const now = Date.now();
@@ -54,6 +55,36 @@ class SoundGate {
   }
 }
 
+class SoundGateDebounced {
+  private callId = 0;
+
+  constructor(private readonly gate: SoundGate) { }
+
+  public async play(filePath: string, cooldownMs: number, debounceMs: number, isStillValid?: () => boolean): Promise<void> {
+    return this.debounce(filePath, cooldownMs, debounceMs, isStillValid);
+  }
+
+  private debounce(filePath: string, cooldownMs: number, debounceMs: number, isStillValid?: () => boolean): Promise<void> {
+    this.callId = this.callId === Number.MAX_SAFE_INTEGER ?
+      Number.MIN_SAFE_INTEGER :
+      this.callId + 1;
+
+    const id = this.callId;
+
+    return new Promise(resolve => {
+      setTimeout(() => {
+        resolve(this.debounceHandler(filePath, cooldownMs, id, isStillValid));
+      }, debounceMs);
+    });
+  }
+
+  private async debounceHandler(filePath: string, cooldownMs: number, id: number, isStillValid?: () => boolean): Promise<void> {
+    if (id === this.callId && (!isStillValid || isStillValid())) {
+      return this.gate.play(filePath, cooldownMs);
+    }
+  }
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel('Error Sonar');
   context.subscriptions.push(output);
@@ -63,6 +94,7 @@ export function activate(context: vscode.ExtensionContext): void {
   let previousErrorCount = initialErrors.length;
   let previousErrorKeys = new Set(initialErrors.map((item) => item.key));
   const soundGate = new SoundGate(output);
+  const soundGateDebounced = new SoundGateDebounced(soundGate);
 
   const diagnosticsDisposable = vscode.languages.onDidChangeDiagnostics(() => {
     const currentErrors = getErrorSnapshots();
@@ -76,7 +108,14 @@ export function activate(context: vscode.ExtensionContext): void {
 
     if (currentErrorCount > previousErrorCount) {
       if (config.codeErrorSoundPath) {
-        void soundGate.play(config.codeErrorSoundPath, config.cooldownMs);
+        const addedKeys = currentErrors
+          .map((item) => item.key)
+          .filter((key) => !previousErrorKeys.has(key));
+          
+        void soundGateDebounced.play(config.codeErrorSoundPath, config.cooldownMs, config.debounceMs, () => {
+          const latestKeys = new Set(getErrorSnapshots().map((item) => item.key));
+          return addedKeys.some((key) => latestKeys.has(key));
+        });
       }
 
       if (config.showErrorMessages) {
@@ -98,7 +137,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     if (typeof event.exitCode === 'number' && event.exitCode !== 0) {
-      void soundGate.play(config.terminalErrorSoundPath, config.cooldownMs);
+      void soundGateDebounced.play(config.terminalErrorSoundPath, config.cooldownMs, config.debounceMs);
     }
   });
 
@@ -135,6 +174,7 @@ function loadConfig(context: vscode.ExtensionContext, output: vscode.OutputChann
 
   const enabled = settings.get<boolean>('enabled', true);
   const rawCooldown = settings.get<number>('cooldownMs', 1200);
+  const rawDebounce = settings.get<number>('debounceMs', 500);
   const notifyOnStart = settings.get<boolean>('notifyOnStart', true);
   const showErrorMessages = settings.get<boolean>('showErrorMessages', true);
 
@@ -146,6 +186,7 @@ function loadConfig(context: vscode.ExtensionContext, output: vscode.OutputChann
   const terminalErrorSoundPath = resolveSoundPath(terminalPathSetting, defaultFahhPath);
 
   const cooldownMs = Number.isFinite(rawCooldown) ? Math.max(0, rawCooldown) : 0;
+  const debounceMs = Number.isFinite(rawDebounce) ? Math.max(0, rawDebounce) : 0;
 
   if (enabled && !codeErrorSoundPath) {
     output.appendLine('[Error Sonar] No valid file found for code errors. Set errorSonar.codeErrorSoundPath or add media/fahh.mp3.');
@@ -158,6 +199,7 @@ function loadConfig(context: vscode.ExtensionContext, output: vscode.OutputChann
   return {
     enabled,
     cooldownMs,
+    debounceMs,
     notifyOnStart,
     showErrorMessages,
     codeErrorSoundPath,

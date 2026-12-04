@@ -41,6 +41,12 @@
           "minimum": 0,
           "description": "Minimum time in milliseconds between sounds."
         },
+        "errorSonar.debounceMs": {
+          "type": "number",
+          "default": 500,
+          "minimum": 0,
+          "description": "Minimum time in milliseconds between a trigger event and its sound playing."
+        },
         "errorSonar.codeErrorSoundPath": {
           "type": "string",
           "default": "",
